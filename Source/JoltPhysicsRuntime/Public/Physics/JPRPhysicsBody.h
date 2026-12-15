@@ -46,6 +46,19 @@ public:
 	virtual void Desactivate();
 	virtual void ReleasePhysicsObject();
 
+	/**
+	 * Detaches this body from its Jolt body so the owner can remove/destroy many bodies in one batched Jolt call
+	 * (BodyInterface::RemoveBodies / DestroyBodies), which is much cheaper than ReleasePhysicsObject() per body.
+	 * On success the object is left exactly as ReleasePhysicsObject() leaves it, except that the Jolt body still exists:
+	 * the caller must destroy OutBodyID (and remove it from the simulation first when bOutWasAdded is true).
+	 * OutBodyID is invalid (JPH::BodyID::cInvalidBodyID) when there is no Jolt body to destroy.
+	 * Bodies owning more Jolt state than one body (characters, vehicles) return false: use ReleasePhysicsObject().
+	 */
+	virtual bool DetachForBatchRelease(uint32& OutBodyID, bool& bOutWasAdded);
+
+	/** Same value as JPH::BodyID::cInvalidBodyID, usable without the Jolt headers. */
+	static constexpr uint32 InvalidBodyID = 0xffffffffu;
+
 	virtual void SetPosition(const FVector& Position);
 	virtual void SetRotation(const FQuat& Rotation);
 	virtual void GetPositionAndRotation(FVector& OutPosition, FQuat& OutRotation) const;
@@ -94,8 +107,18 @@ public:
 #endif // UE_BUILD_DEBUG || UE_BUILD_DEVELOPMENT
 
 #if WITH_JOLT_PHYSICS
-	void SetPhysicsSystem(const TWeakPtr<JPH::PhysicsSystem>& System) { PhysicsSystemWeak = System; }
+	void SetPhysicsSystem(const TWeakPtr<JPH::PhysicsSystem>& System);
 	void SetTempAllocator(const TWeakPtr<JPH::TempAllocator>& InTempAllocator) { TempAllocatorWeak = InTempAllocator; }
+
+	/**
+	 * Saves/restores everything about this body that the Jolt world state does not cover. Call these, not
+	 * SaveState()/RestoreState(), when saving the world after JPH::PhysicsSystem::SaveState.
+	 * Jolt only saves the bodies that are in the simulation (BodyManager::SaveState skips bodies outside the broad
+	 * phase), so for a disabled body this writes its Jolt body state (position, rotation, velocities) itself.
+	 * Then it calls the virtual SaveState()/RestoreState() for subclass state.
+	 */
+	void SaveBodyState(JPH::StateRecorder& State);
+	void RestoreBodyState(JPH::StateRecorder& State);
 
 	virtual void SaveState(JPH::StateRecorder& State) {}
 	virtual void RestoreState(JPH::StateRecorder& State) {}
@@ -133,5 +156,9 @@ private:
 #if WITH_JOLT_PHYSICS
 	TWeakPtr<JPH::TempAllocator> TempAllocatorWeak;
 	TWeakPtr<JPH::PhysicsSystem> PhysicsSystemWeak;
+
+	// Raw pointer used on the hot path. Pinning PhysicsSystemWeak on every body access made all worker threads
+	// hammer the same shared reference count. Bodies are always released before their physics system is deleted.
+	JPH::PhysicsSystem* PhysicsSystemRaw = nullptr;
 #endif // WITH_JOLT_PHYSICS
 };

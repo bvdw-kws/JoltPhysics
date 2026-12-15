@@ -10,6 +10,7 @@
 #include "Physics/JPRPhysicsBody.h"
 #include "Settings/JPRPhysicsSettings.h"
 #include "System/JPRPhysicsListeners.h"
+#include "System/JPRPhysicsWorldUtils.h"
 
 #if WITH_JOLT_PHYSICS
 #include <Jolt/Jolt.h>
@@ -18,11 +19,8 @@
 #include <Jolt/Core/JobSystemThreadPool.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyActivationListener.h>
-#include <Jolt/Physics/Body/BodyLockMulti.h>
 #include <Jolt/Physics/Collision/ContactListener.h>
-#include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/StateRecorderImpl.h>
 
 #include <cstdarg>
 #endif // WITH_JOLT_PHYSICS
@@ -210,43 +208,17 @@ bool UJPRPhysicsSubsystem::HasPhysicsSystem() const
 
 TArray<uint8> UJPRPhysicsSubsystem::SavePhysicsState(const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) const
 {
-	TArray<uint8> Result;
 #if WITH_JOLT_PHYSICS
-	JPH::StateRecorderImpl State;
-	GetPhysicsSystem().SaveState(State, JPH::EStateRecorderState::All, StateRecorderFilter.Get());
-	for (const TSharedPtr<FJPRPhysicsBody>& Body : Bodies)
-	{
-		if (ensure(Body.IsValid()))
-		{
-			Body->SaveState(State);
-		}
-	}
-
-	const std::string& Data = State.GetData();
-	Result.Append(reinterpret_cast<const uint8*>(Data.data()), Data.size());
-#endif // WITH_JOLT_PHYSICS
-	return Result;
+	return JPR::PhysicsWorld::SaveState(GetPhysicsSystem(), Bodies, StateRecorderFilter.Get());
+#else // WITH_JOLT_PHYSICS
+	return {};
+#endif
 }
 
 bool UJPRPhysicsSubsystem::RestorePhysicsState(const TArray<uint8>& StateData, const TArray<TSharedPtr<FJPRPhysicsBody>>& Bodies) const
 {
 #if WITH_JOLT_PHYSICS
-	JPH::StateRecorderImpl State;
-	State.WriteBytes(StateData.GetData(), StateData.Num());
-	State.Rewind();
-	if (!ensure(GetPhysicsSystem().RestoreState(State, StateRecorderFilter.Get())))
-	{
-		return false;
-	}
-
-	for (const TSharedPtr<FJPRPhysicsBody>& Body : Bodies)
-	{
-		if (ensure(Body.IsValid()))
-		{
-			Body->RestoreState(State);
-		}
-	}
-	return true;
+	return JPR::PhysicsWorld::RestoreState(GetPhysicsSystem(), StateData, Bodies, StateRecorderFilter.Get());
 #else // WITH_JOLT_PHYSICS
 	return false;
 #endif
@@ -277,18 +249,18 @@ int32 UJPRPhysicsSubsystem::GetNumPendingContactEvents() const
 void UJPRPhysicsSubsystem::SetBodyObjectLayer(const uint32 BodyID, const uint16 Layer)
 {
 	CheckPhysicsAccess();
-	
+
 #if WITH_JOLT_PHYSICS
-	GetBodyInterface().SetObjectLayer(JPH::BodyID(BodyID), static_cast<JPH::ObjectLayer>(Layer));
+	JPR::PhysicsWorld::SetBodyObjectLayer(GetPhysicsSystem(), BodyID, Layer);
 #endif // WITH_JOLT_PHYSICS
 }
 
 EJPRPhysicsMotionType UJPRPhysicsSubsystem::GetBodyMotionType(const uint32 BodyID) const
 {
 	CheckPhysicsAccess();
-	
+
 #if WITH_JOLT_PHYSICS
-	return static_cast<EJPRPhysicsMotionType>(GetBodyInterface().GetMotionType(JPH::BodyID(BodyID)));
+	return JPR::PhysicsWorld::GetBodyMotionType(GetPhysicsSystem(), BodyID);
 #else // WITH_JOLT_PHYSICS
 	return EJPRPhysicsMotionType::Static;
 #endif
@@ -297,65 +269,38 @@ EJPRPhysicsMotionType UJPRPhysicsSubsystem::GetBodyMotionType(const uint32 BodyI
 void UJPRPhysicsSubsystem::SetBodyMotionType(const uint32 BodyID, const EJPRPhysicsMotionType MotionType, const EJPRPhysicsActivation ActivationMode)
 {
 	CheckPhysicsAccess();
-	
+
 #if WITH_JOLT_PHYSICS
-	GetBodyInterface().SetMotionType(JPH::BodyID(BodyID), static_cast<JPH::EMotionType>(MotionType), static_cast<JPH::EActivation>(ActivationMode));
+	JPR::PhysicsWorld::SetBodyMotionType(GetPhysicsSystem(), BodyID, MotionType, ActivationMode);
 #endif // WITH_JOLT_PHYSICS
 }
 
 bool UJPRPhysicsSubsystem::CreateFixedConstraint(const uint32 BodyID1, const uint32 BodyID2, const bool bActivate)
 {
 	CheckPhysicsAccess();
-	
+
 #if WITH_JOLT_PHYSICS
-	JPH::FixedConstraintSettings ConstraintSettings;
-	ConstraintSettings.mAutoDetectPoint = true;
-
-	const JPH::BodyID ConstraintBodies[] = { JPH::BodyID(BodyID1), JPH::BodyID(BodyID2) };
-	JPH::BodyLockMultiWrite Lock(GetPhysicsSystem().GetBodyLockInterface(), ConstraintBodies, UE_ARRAY_COUNT(ConstraintBodies));
-	JPH::Body* Body1 = Lock.GetBody(0);
-	JPH::Body* Body2 = Lock.GetBody(1);
-	if (!ensure(Body1 != nullptr) || !ensure(Body2 != nullptr))
-	{
-		return false;
-	}
-
-	JPH::TwoBodyConstraint* Constraint = ConstraintSettings.Create(*Body1, *Body2);
-	if (Constraint == nullptr)
-	{
-		return false;
-	}
-
-	GetPhysicsSystem().AddConstraint(Constraint);
-	if (bActivate)
-	{
-		GetBodyInterface().ActivateConstraint(Constraint);
-	}
-	return true;
+	return JPR::PhysicsWorld::CreateFixedConstraint(GetPhysicsSystem(), BodyID1, BodyID2, bActivate);
 #else // WITH_JOLT_PHYSICS
 	return false;
 #endif
 }
 
+void UJPRPhysicsSubsystem::RemoveAndDestroyBodies(const TConstArrayView<uint32> AddedBodyIDs, const TConstArrayView<uint32> BodyIDs)
+{
+	CheckPhysicsAccess();
+
+#if WITH_JOLT_PHYSICS
+	JPR::PhysicsWorld::RemoveAndDestroyBodies(GetPhysicsSystem(), AddedBodyIDs, BodyIDs);
+#endif // WITH_JOLT_PHYSICS
+}
+
 void UJPRPhysicsSubsystem::RemoveFixedConstraints(const uint32 BodyID1, const uint32 BodyID2)
 {
 	CheckPhysicsAccess();
-	
+
 #if WITH_JOLT_PHYSICS
-	const JPH::BodyID ConstraintBodies[] = { JPH::BodyID(BodyID1), JPH::BodyID(BodyID2) };
-	const JPH::Constraints Constraints = GetPhysicsSystem().GetConstraints();
-	for (JPH::Constraint* Constraint : Constraints)
-	{
-		const JPH::TwoBodyConstraint* TwoBodyConstraint = static_cast<JPH::TwoBodyConstraint*>(Constraint);
-		const JPH::Body* Body1 = TwoBodyConstraint->GetBody1();
-		const JPH::Body* Body2 = TwoBodyConstraint->GetBody2();
-		if (ensure(Body1 != nullptr && Body2 != nullptr)
-			&& (Body1->GetID() == ConstraintBodies[0] || Body1->GetID() == ConstraintBodies[1])
-			&& (Body2->GetID() == ConstraintBodies[0] || Body2->GetID() == ConstraintBodies[1]))
-		{
-			GetPhysicsSystem().RemoveConstraint(Constraint);
-		}
-	}
+	JPR::PhysicsWorld::RemoveFixedConstraints(GetPhysicsSystem(), BodyID1, BodyID2);
 #endif // WITH_JOLT_PHYSICS
 }
 

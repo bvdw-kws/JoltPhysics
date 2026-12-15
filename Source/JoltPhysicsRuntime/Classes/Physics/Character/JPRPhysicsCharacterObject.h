@@ -36,6 +36,8 @@ public:
 
 protected:
 	virtual void ReleasePhysicsObject() override;
+	// Owns more Jolt state than one body: must go through ReleasePhysicsObject().
+	virtual bool DetachForBatchRelease(uint32& OutBodyID, bool& bOutWasAdded) override { return false; }
 
 #if WITH_JOLT_PHYSICS
 	virtual void SaveState(JPH::StateRecorder& State) override;

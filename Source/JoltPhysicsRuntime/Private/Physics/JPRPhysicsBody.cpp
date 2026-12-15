@@ -11,8 +11,11 @@
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/StateRecorderImpl.h>
 
 using namespace JPH;
+
+static_assert(FJPRPhysicsBody::InvalidBodyID == JPH::BodyID::cInvalidBodyID, "FJPRPhysicsBody::InvalidBodyID must match Jolt");
 #endif // WITH_JOLT_PHYSICS
 
 FJPRPhysicsBody::FJPRPhysicsBody() = default;
@@ -87,6 +90,26 @@ void FJPRPhysicsBody::ReleasePhysicsObject()
 		body_id.Reset();
 	}
 #endif // WITH_JOLT_PHYSICS
+}
+
+bool FJPRPhysicsBody::DetachForBatchRelease(uint32& OutBodyID, bool& bOutWasAdded)
+{
+	bOutWasAdded = bEnabled;
+	bEnabled = false;
+
+#if WITH_JOLT_PHYSICS
+	OutBodyID = body_id.IsValid() ? body_id->GetIndexAndSequenceNumber() : InvalidBodyID;
+	if (OutBodyID == InvalidBodyID)
+	{
+		bOutWasAdded = false;
+	}
+	body_id.Reset();
+#else
+	OutBodyID = InvalidBodyID;
+	bOutWasAdded = false;
+#endif // WITH_JOLT_PHYSICS
+
+	return true;
 }
 
 void FJPRPhysicsBody::SetPosition(const FVector& Position) 
@@ -555,22 +578,80 @@ void FJPRPhysicsBody::SetBodyID(const JPH::BodyID& InBodyID)
 	body_id = MakeShared<JPH::BodyID>(InBodyID);
 }
 
+void FJPRPhysicsBody::SetPhysicsSystem(const TWeakPtr<JPH::PhysicsSystem>& System)
+{
+	PhysicsSystemWeak = System;
+	PhysicsSystemRaw = System.Pin().Get();
+}
+
 JPH::BodyInterface& FJPRPhysicsBody::GetBodyInterface() const
 {
-	check(PhysicsSystemWeak.IsValid());
-	return PhysicsSystemWeak.Pin()->GetBodyInterface();
+	return GetPhysicsSystem().GetBodyInterface();
 }
 
 JPH::PhysicsSystem& FJPRPhysicsBody::GetPhysicsSystem() const
 {
-	check(PhysicsSystemWeak.IsValid());
-	return *PhysicsSystemWeak.Pin();
+	check(PhysicsSystemRaw != nullptr);
+	checkSlow(PhysicsSystemWeak.IsValid());
+	return *PhysicsSystemRaw;
 }
 
 JPH::TempAllocator& FJPRPhysicsBody::GetTempAllocator() const
 {
 	check(TempAllocatorWeak.IsValid());
 	return *TempAllocatorWeak.Pin();
+}
+
+void FJPRPhysicsBody::SaveBodyState(JPH::StateRecorder& State)
+{
+	// Written as a size-prefixed block so restore can always skip it, whatever the body has become since.
+	JPH::StateRecorderImpl BodyState;
+	if (!bEnabled && body_id.IsValid())
+	{
+		const JPH::BodyLockRead Lock(GetPhysicsSystem().GetBodyLockInterface(), *body_id);
+		if (Lock.Succeeded() && !Lock.GetBody().IsInBroadPhase())
+		{
+			Lock.GetBody().SaveState(BodyState);
+		}
+	}
+
+	const std::string& Data = BodyState.GetData();
+	const uint32 Size = static_cast<uint32>(Data.size());
+	State.Write(Size);
+	if (Size > 0)
+	{
+		State.WriteBytes(Data.data(), Size);
+	}
+
+	SaveState(State);
+}
+
+void FJPRPhysicsBody::RestoreBodyState(JPH::StateRecorder& State)
+{
+	uint32 Size = 0;
+	State.Read(Size);
+	if (Size > 0)
+	{
+		TArray<uint8> Data;
+		Data.SetNumUninitialized(Size);
+		State.ReadBytes(Data.GetData(), Size);
+
+		// The owner disables the body before the world state is restored, so a body saved disabled is out of the
+		// simulation here, and Jolt's own restore did not touch it.
+		if (body_id.IsValid())
+		{
+			const JPH::BodyLockWrite Lock(GetPhysicsSystem().GetBodyLockInterface(), *body_id);
+			if (Lock.Succeeded() && !Lock.GetBody().IsInBroadPhase())
+			{
+				JPH::StateRecorderImpl BodyState;
+				BodyState.WriteBytes(Data.GetData(), Size);
+				BodyState.Rewind();
+				Lock.GetBody().RestoreState(BodyState);
+			}
+		}
+	}
+
+	RestoreState(State);
 }
 
 void FJPRPhysicsBody::SaveVector(JPH::StateRecorder& State, const FVector& Vec)

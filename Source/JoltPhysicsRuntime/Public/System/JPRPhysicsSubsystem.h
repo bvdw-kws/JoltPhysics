@@ -68,6 +68,9 @@ public:
 	virtual bool CreateFixedConstraint(uint32 BodyID1, uint32 BodyID2, bool bActivate);
 	virtual void RemoveFixedConstraints(uint32 BodyID1, uint32 BodyID2);
 
+	/** See JPR::PhysicsWorld::RemoveAndDestroyBodies. */
+	void RemoveAndDestroyBodies(TConstArrayView<uint32> AddedBodyIDs, TConstArrayView<uint32> BodyIDs);
+
 	virtual TArray<FJPRContactEvent> ConsumeContactEvents();
 	virtual int32 GetNumPendingContactEvents() const;
 
